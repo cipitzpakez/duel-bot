@@ -19,7 +19,9 @@ async def cmd_tagall(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Hanya di grup.")
         return
     with conn() as c:
-        users = c.execute("SELECT user_id FROM users").fetchall()
+        cur = c.cursor()
+        cur.execute("SELECT user_id FROM users")
+        users = cur.fetchall()
     mentions = " ".join(f"[{r['user_id']}](tg://user?id={r['user_id']})" for r in users[:50])
     await update.message.reply_text(mentions, parse_mode="Markdown")
 
@@ -30,7 +32,9 @@ async def cmd_broadcast(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Pakai: /broadcast <teks>")
         return
     with conn() as c:
-        users = c.execute("SELECT user_id FROM users").fetchall()
+        cur = c.cursor()
+        cur.execute("SELECT user_id FROM users")
+        users = cur.fetchall()
     sent, failed = 0, 0
     for r in users:
         try:
@@ -74,6 +78,8 @@ async def cmd_depo_admin(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def cmd_untung(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID: return
     with conn() as c:
-        res = c.execute("SELECT SUM(amount) as total FROM system_earnings").fetchone()
+        cur = c.cursor()
+        cur.execute("SELECT SUM(amount) as total FROM system_earnings")
+        res = cur.fetchone()
         total = res["total"] if res["total"] else 0
     await update.message.reply_text(f"💰 Total keuntungan bot (Fee Admin): Rp {total:,}".replace(",", "."))
