@@ -27,13 +27,15 @@ def hitung_fee(taruhan: int) -> int:
     return ((taruhan // 10000) + 1) * 1000
 
 async def cmd_open(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    if update.effective_chat.type not in ("group", "supergroup"):
-        return
+    if update.effective_chat.type not in ("group", "supergroup"): return
     u = update.effective_user
     ensure_user(u.id, u.username)
     
     with conn() as c:
-        active = c.execute("SELECT * FROM duels WHERE chat_id=? AND status IN ('open', 'playing') LIMIT 1", (update.effective_chat.id,)).fetchone()
+        cur = c.cursor()
+        cur.execute("SELECT * FROM duels WHERE chat_id=%s AND status IN ('open', 'playing') LIMIT 1", (update.effective_chat.id,))
+        active = cur.fetchone()
+        
     if active:
         ch = get_user(active["challenger"])
         op = get_user(active["opponent"]) if active["opponent"] else None
@@ -55,10 +57,11 @@ async def cmd_open(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
     with conn() as c:
         add_saldo(u.id, -stake, "duel_lock", "kunci taruhan")
+        cur = c.cursor()
         now = int(time.time())
-        cur = c.execute("INSERT INTO duels(chat_id,challenger,opponent,stake,status,created_at,expires_at) VALUES(?,?,?,?,?,?,?)", (update.effective_chat.id, u.id, None, stake, "open", now, now + DUEL_TIMEOUT_SEC))
-        did = cur.lastrowid
-        c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (f"duel_game:{did}", emoji))
+        cur.execute("INSERT INTO duels(chat_id,challenger,opponent,stake,status,created_at,expires_at) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING id", (update.effective_chat.id, u.id, None, stake, "open", now, now + DUEL_TIMEOUT_SEC))
+        did = cur.fetchone()["id"]
+        cur.execute("INSERT INTO settings(key,value) VALUES(%s,%s) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", (f"duel_game:{did}", emoji))
 
     text = (
         f"⚔️ TANTANGAN DUEL TERBUKA!\n{SEP}\n"
@@ -66,7 +69,7 @@ async def cmd_open(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         f"💰 Taruhan: Rp {_fmt_int(stake)}\n"
         f"👑 Pot Kemenangan: Rp {_fmt_int(hadiah)} (Fee: Rp {_fmt_int(fee)})\n"
         f"🎮 Game: 3 {game_name.capitalize()} {emoji}\n"
-        f"{SEP}\n Tekan tombol di bawah untuk bertanding!"
+        f"{SEP}\n👉 Tekan tombol di bawah untuk bertanding!"
     )
     kb = InlineKeyboardMarkup([[InlineKeyboardButton(f"AMBIL (Rp {_fmt_int(stake)})", callback_data=f"take:{did}")], [InlineKeyboardButton("Batal", callback_data=f"cancel:{did}")]])
     await update.message.reply_text(text, reply_markup=kb)
@@ -80,9 +83,11 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if data.startswith("cancel:"):
         did = int(data.split(":")[1])
         with conn() as c:
-            d = c.execute("SELECT * FROM duels WHERE id=? AND status='open'", (did,)).fetchone()
+            cur = c.cursor()
+            cur.execute("SELECT * FROM duels WHERE id=%s AND status='open'", (did,))
+            d = cur.fetchone()
             if d and d["challenger"] == u.id:
-                c.execute("UPDATE duels SET status='cancelled' WHERE id=?", (did,))
+                cur.execute("UPDATE duels SET status='cancelled' WHERE id=%s", (did,))
                 add_saldo(u.id, d["stake"], "duel_refund", "batal")
                 await q.edit_message_text("❌ Tantangan dibatalkan.")
         return
@@ -90,13 +95,18 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if data.startswith("take:"):
         did = int(data.split(":")[1])
         with conn() as c:
-            d = c.execute("SELECT * FROM duels WHERE id=? AND status='open'", (did,)).fetchone()
+            cur = c.cursor()
+            cur.execute("SELECT * FROM duels WHERE id=%s AND status='open'", (did,))
+            d = cur.fetchone()
             if not d or d["challenger"] == u.id or get_saldo(u.id) < d["stake"]: return
             add_saldo(u.id, -d["stake"], "duel_lock", "taruhan")
-            c.execute("UPDATE duels SET status='playing', opponent=? WHERE id=?", (u.id, did))
-            g = c.execute("SELECT value FROM settings WHERE key=?", (f"duel_game:{did}",)).fetchone()
+            cur.execute("UPDATE duels SET status='playing', opponent=%s WHERE id=%s", (u.id, did))
+            cur.execute("SELECT value FROM settings WHERE key=%s", (f"duel_game:{did}",))
+            g = cur.fetchone()
             emoji = g["value"] if g else "🎲"
-            d = c.execute("SELECT * FROM duels WHERE id=?", (did,)).fetchone()
+            
+            cur.execute("SELECT * FROM duels WHERE id=%s", (did,))
+            d = cur.fetchone()
         
         await q.edit_message_text(f"✅ Diambil oleh @{u.username}! Duel dimulai.")
         await _run_duel(q.message, ctx, d, emoji)
@@ -116,7 +126,8 @@ async def _run_duel(message, ctx, d, emoji):
         except asyncio.TimeoutError:
             await message.reply_text("⏰ Match timeout! Uang dikembalikan.")
             with conn() as c:
-                c.execute("UPDATE duels SET status='cancelled' WHERE id=?", (did,))
+                cur = c.cursor()
+                cur.execute("UPDATE duels SET status='cancelled' WHERE id=%s", (did,))
                 add_saldo(a_id, d["stake"], "refund", "timeout")
                 add_saldo(b_id, d["stake"], "refund", "timeout")
             _pending.pop(did, None)
@@ -134,7 +145,8 @@ async def _run_duel(message, ctx, d, emoji):
 
     if wins_a == wins_b:
         with conn() as c:
-            c.execute("UPDATE duels SET status='done' WHERE id=?", (did,))
+            cur = c.cursor()
+            cur.execute("UPDATE duels SET status='done' WHERE id=%s", (did,))
             add_saldo(a_id, d["stake"], "refund", "seri")
             add_saldo(b_id, d["stake"], "refund", "seri")
         res = "SERI"
@@ -143,11 +155,13 @@ async def _run_duel(message, ctx, d, emoji):
         lose_id = b_id if wins_a > wins_b else a_id
         fee = hitung_fee(d["stake"])
         with conn() as c:
+            cur = c.cursor()
             add_saldo(win_id, (d["stake"]*2)-fee, "win", f"duel #{did}")
-            if fee > 0: c.execute("INSERT INTO system_earnings(duel_id,amount,created_at) VALUES(?,?,?)", (did, fee, int(time.time())))
-            c.execute("UPDATE users SET wins=wins+1 WHERE user_id=?", (win_id,))
-            c.execute("UPDATE users SET losses=losses+1 WHERE user_id=?", (lose_id,))
-            c.execute("UPDATE duels SET status='done', winner=? WHERE id=?", (win_id, did))
+            if fee > 0: 
+                cur.execute("INSERT INTO system_earnings(duel_id,amount,created_at) VALUES(%s,%s,%s)", (did, fee, int(time.time())))
+            cur.execute("UPDATE users SET wins=wins+1 WHERE user_id=%s", (win_id,))
+            cur.execute("UPDATE users SET losses=losses+1 WHERE user_id=%s", (lose_id,))
+            cur.execute("UPDATE duels SET status='done', winner=%s WHERE id=%s", (win_id, did))
         res = f"WIN {_display(get_user(win_id), win_id)}"
 
     tanggal = datetime.now().strftime("%d, %Y %b di %H:%M")
